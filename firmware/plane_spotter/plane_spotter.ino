@@ -182,6 +182,9 @@ struct Aircraft {
 // closest full stop -- see the selection in fetchAircraft().
 Aircraft nearest;
 
+// One note of a buzzer tune. Up here for the reason given just below.
+struct Note { uint16_t freq, onMs; };
+
 // Types for the WEAPONS SYSTEM page. Declared up here because the Arduino
 // builder emits function prototypes above the sketch body, so anything used in
 // a signature must already be a complete type by then.
@@ -532,6 +535,23 @@ bool typeInList(const char* pgmList, const char* icaoType) {
 // outside the listed blocks can still be caught once identity resolves.
 bool isMilitary(const char* hex, const char* icaoType) {
   return isMilitaryHex(hex) || typeInList(MIL_TYPES, icaoType);
+}
+
+// Flights that get the stand-down pages and the bugle instead of the military
+// treatment: Special Air Missions, the USAF flights that carry senior
+// officials ("SAM" plus a number), and Air Force One and Two ("AF1", "AF2").
+// Returns what to call the flight, or nullptr for everything else. The
+// callsign alone is not enough -- it is free text set in the cockpit -- so the
+// contact must also be military. Takes the raw OpenSky callsign, padded with
+// spaces, as well as the trimmed one.
+const char* standDownTitle(const char* callsign, bool military) {
+  if (!military || callsign == nullptr) return nullptr;
+  if (strncasecmp(callsign, "SAM", 3) == 0 && isdigit((unsigned char)callsign[3]))
+    return "SPECIAL AIR MISSION";
+  if (strncasecmp(callsign, "AF", 2) == 0 && (callsign[2] == '1' || callsign[2] == '2') &&
+      (callsign[3] == '\0' || callsign[3] == ' '))        // AF10 is somebody else
+    return callsign[2] == '1' ? "AIR FORCE ONE" : "AIR FORCE TWO";
+  return nullptr;
 }
 
 #if AC_LOOKUP_ENABLE
@@ -1387,7 +1407,10 @@ bool fetchAircraft() {
         Serial.printf("[mil] new contact %s %s d=%.1fkm type=%s\n",
                       hexId, (const char*)(s[1] | ""), d, known[0] ? known : "?");
       // Range is gated inside trackMilitary(); quiet hours inside buzzerChirp().
-      if (alert) buzzerMilitary();
+      if (alert) {
+        if (standDownTitle(s[1] | "", mil)) buzzerBugle();
+        else                                buzzerMilitary();
+      }
     }
 
     bool loiter = false;
@@ -1823,6 +1846,21 @@ static uint16_t chirpGapMs  = 0;
 static uint32_t chirpNextMs = 0;
 static uint8_t  chirpPrio   = 0;       // priority of the pattern in flight
 
+// A tune, for the one voice that is not a single repeated pitch. While a tune
+// is in flight chirpTune points at its next note and buzzerService() loads
+// each one into chirpFreq / chirpOnMs as it starts; nullptr for plain chirps.
+static const Note* chirpTune = nullptr;
+
+// A bugle has no valves: every call is built from one harmonic series. These
+// are harmonics 3 to 6 of 700 Hz, so the intervals are a real bugle's, moved up
+// to sit inside the element's 2-5 kHz band. The phrase is our own short
+// fanfare, not a service call. Notes stay at 140 ms or longer because loop()
+// only services the buzzer once per ~33 ms frame.
+static const Note BUGLE[] PROGMEM = {
+  { 2800, 140 }, { 3500, 140 }, { 4200, 380 },
+  { 3500, 140 }, { 4200, 140 }, { 3500, 140 }, { 2800, 700 },
+};
+
 // Suppress alerts overnight. Falls open (audible) until NTP has synced, so a
 // clock that never sets cannot silence the buzzer forever.
 bool buzzerQuietNow() {
@@ -1852,11 +1890,22 @@ void buzzerChirp(uint8_t prio, uint8_t count, uint16_t freq, uint16_t onMs, uint
     chirpOn = false;
   }
   chirpPrio   = prio;
+  chirpTune   = nullptr;
   chirpsLeft  = count;
   chirpFreq   = freq;
   chirpOnMs   = onMs;
   chirpGapMs  = gapMs;
   chirpNextMs = millis();
+}
+
+// Queue a tune under the same priority and quiet-hours rules as a chirp. They
+// are checked here too, so a refused tune never attaches its notes to whatever
+// pattern is already playing.
+void buzzerTune(uint8_t prio, const Note* notes, uint8_t count, uint16_t gapMs) {
+  bool busy = chirpsLeft > 0 || chirpOn;
+  if ((busy && prio <= chirpPrio) || buzzerQuietNow()) return;
+  buzzerChirp(prio, count, 0, 0, gapMs);
+  chirpTune = notes;
 }
 
 // Advance the chirp pattern. Called every loop().
@@ -1875,6 +1924,12 @@ void buzzerService() {
     chirpOn     = false;
     chirpNextMs = now + chirpGapMs;
   } else {
+    if (chirpTune) {
+      Note n;
+      memcpy_P(&n, chirpTune++, sizeof(n));
+      chirpFreq = n.freq;
+      chirpOnMs = n.onMs;
+    }
     buzzerToneOn(chirpFreq);
     chirpOn     = true;
     chirpsLeft--;
@@ -1895,7 +1950,7 @@ void buzzerPause() {
   chirpNextMs = millis() + chirpGapMs;
 }
 
-// Five voices, deliberately separated on both axes the element can express --
+// Six voices, deliberately separated on both axes the element can express --
 // pitch and rhythm -- because on a single piezo that is all there is to work
 // with. Read down the list: pitch falls as the pulses get longer and fewer.
 // Military is the odd one out at the top: fastest and highest, a trill rather
@@ -1903,14 +1958,16 @@ void buzzerPause() {
 // Formation slots between the trill and the two-tone in pitch and pulse
 // length, and is the longest run by far -- six pulses -- because it is the
 // rarest event and the one worth leaving the room for. It is also the only
-// alert at priority 2, so it cuts any other alert that happens to be
-// sounding. All five stay inside the 2-5 kHz band these elements project.
+// alert at priority 2 besides the bugle, so it cuts any lesser alert that
+// happens to be sounding. The bugle replaces the military trill for a
+// stand-down flight and is the only voice with a melody. All six stay inside the 2-5 kHz band these elements project.
 // First argument is priority: the tick yields to any alert (see buzzerChirp).
 void buzzerSweepBlip()  { buzzerChirp(0, 1, 4000,  25,  40); }  // crisp tick
 void buzzerMilitary()   { buzzerChirp(1, 4, 4500,  40,  45); }  // fast high trill
 void buzzerFormation()  { buzzerChirp(2, 6, 3500,  50,  50); }  // long mid run
 void buzzerAcquire()    { buzzerChirp(1, 2, 3000,  60,  70); }  // two-tone
 void buzzerLoiter()     { buzzerChirp(1, 3, 2200, 120, 100); }  // lowest, insistent
+void buzzerBugle()      { buzzerTune(2, BUGLE, sizeof(BUGLE) / sizeof(BUGLE[0]), 25); }
 
 #else
 inline bool buzzerQuietNow() { return true; }
@@ -1922,6 +1979,7 @@ inline void buzzerMilitary() {}
 inline void buzzerFormation(){}
 inline void buzzerAcquire()  {}
 inline void buzzerLoiter()   {}
+inline void buzzerBugle()    {}
 #endif
 
 // Radar sweep angle for this instant: ~4.3 s per clockwise turn.
@@ -2649,10 +2707,48 @@ static const unsigned char SKULL_XBM[] PROGMEM = {
   0xe0, 0x07, 0xf0, 0x0f, 0xf8, 0x1f, 0x98, 0x19, 0x98, 0x19, 0xf8, 0x1f, 0x70, 0x0e, 0xe0, 0x07, 0xa0, 0x05, 0x03, 0xc0, 0x0c, 0x30, 0xf0, 0x0f, 0x0c, 0x30, 0x03, 0xc0
 };
 
-// Icon for the target: skull if military, otherwise the airframe glyph.
+// Saluting figure for a stand-down flight: 16x14 in the icon slot, where an
+// ordinary military contact gets the skull, and 44x52 for the WEAPONS page.
+static const unsigned char SALUTE_XBM[] PROGMEM = {
+  0x00, 0x00, 0xe0, 0x07, 0xf0, 0x0f, 0x00, 0x00, 0xf8, 0x0f, 0xac, 0x05,
+  0xf6, 0x07, 0xe6, 0x03, 0xc3, 0x01, 0xfb, 0x07, 0xfe, 0x1f, 0xfc, 0x1f,
+  0xf0, 0x1f, 0x00, 0x00
+};
+static const unsigned char SALUTE_BIG_XBM[] PROGMEM = {
+  0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7f, 0x00, 0x00,
+  0x00, 0x00, 0xf0, 0xff, 0x07, 0x00, 0x00, 0x00, 0xf8, 0xff, 0x0f, 0x00,
+  0x00, 0x00, 0xfc, 0xff, 0x1f, 0x00, 0x00, 0x00, 0xff, 0xe3, 0x7f, 0x00,
+  0x00, 0x80, 0xff, 0xeb, 0xff, 0x00, 0x00, 0xc0, 0xff, 0xe3, 0xff, 0x01,
+  0x00, 0x80, 0xff, 0xe3, 0xff, 0x00, 0x00, 0x00, 0xff, 0xff, 0x7f, 0x00,
+  0x00, 0x00, 0xfe, 0xff, 0x3f, 0x00, 0x00, 0x00, 0xfc, 0xff, 0x1f, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0xff, 0x1f, 0x00,
+  0x00, 0x00, 0xfc, 0xff, 0x1f, 0x00, 0x00, 0x00, 0x1e, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0xff, 0xff, 0x07, 0x00, 0x00, 0xc0, 0xff, 0xff, 0x07, 0x00,
+  0x00, 0xe0, 0xff, 0xff, 0x0f, 0x00, 0x00, 0xe0, 0x7f, 0x3e, 0x0f, 0x00,
+  0x00, 0xf0, 0x7b, 0x3e, 0x0f, 0x00, 0x00, 0xf8, 0xfb, 0xff, 0x0f, 0x00,
+  0x00, 0xfc, 0xf9, 0xff, 0x0f, 0x00, 0x00, 0x7c, 0xf8, 0xff, 0x0f, 0x00,
+  0x00, 0x3e, 0xf8, 0xff, 0x0f, 0x00, 0x00, 0x3f, 0xf0, 0xff, 0x07, 0x00,
+  0x00, 0x1f, 0xf0, 0xc1, 0x07, 0x00, 0x80, 0x0f, 0xe0, 0xff, 0x03, 0x00,
+  0xc0, 0x07, 0xc0, 0xff, 0x01, 0x00, 0xe0, 0x07, 0x80, 0xff, 0x00, 0x00,
+  0xe0, 0x03, 0x00, 0x7f, 0x00, 0x00, 0xf0, 0x01, 0x00, 0x7f, 0x00, 0x00,
+  0xf8, 0x01, 0x00, 0x7f, 0x00, 0x00, 0xfc, 0x00, 0x80, 0xff, 0x00, 0x00,
+  0x7c, 0x00, 0x78, 0x7f, 0x0f, 0x00, 0xfe, 0x01, 0xff, 0xbe, 0xff, 0x00,
+  0xfe, 0x0f, 0xff, 0xdd, 0xff, 0x01, 0xfc, 0xff, 0xff, 0xdd, 0xff, 0x03,
+  0xfc, 0xff, 0xff, 0xeb, 0xff, 0x07, 0xc0, 0xff, 0xff, 0xf7, 0xff, 0x0f,
+  0x00, 0xfe, 0xff, 0xf7, 0xff, 0x0f, 0x00, 0xf0, 0xff, 0xf7, 0x80, 0x0f,
+  0x00, 0xf8, 0xff, 0xf7, 0xff, 0x0f, 0x00, 0xf8, 0xff, 0xf7, 0x80, 0x0f,
+  0x00, 0xf8, 0xff, 0xf7, 0xff, 0x0f, 0x00, 0xf0, 0xff, 0xf7, 0xff, 0x0f,
+  0x00, 0xf0, 0xff, 0xf7, 0xff, 0x0f, 0x00, 0xf0, 0xff, 0xf7, 0xff, 0x0f,
+  0x00, 0xf0, 0xff, 0xf7, 0xff, 0x0f, 0x00, 0xf0, 0xff, 0xf7, 0xff, 0x0f,
+  0x00, 0xf0, 0xff, 0xf7, 0xff, 0x0f, 0x00, 0xf0, 0xff, 0xf7, 0xff, 0x0f
+};
+
+// Icon for the target: salute for a stand-down flight, skull for any other military
+// contact, otherwise the airframe glyph.
 void drawTargetIcon(int cx, int cy) {
-  if (nearestIsMilitary()) u8g2.drawXBMP(cx - 8, cy - 7, 16, 14, SKULL_XBM);
-  else                     drawTypeIcon(cx, cy, nearestCategory());
+  if (nearestStandDown())           u8g2.drawXBMP(cx - 8, cy - 7, 16, 14, SALUTE_XBM);
+  else if (nearestIsMilitary()) u8g2.drawXBMP(cx - 8, cy - 7, 16, 14, SKULL_XBM);
+  else                          drawTypeIcon(cx, cy, nearestCategory());
 }
 
 // Icon (~16x12) for an aircraft type, centred at (cx,cy).
@@ -2739,7 +2835,13 @@ AirframeClass nearestAirframe() {
 // list, and TARGET wanted all three every frame while loop() wanted one for
 // the dwell. None of the inputs change between polls, so loop() computes them
 // once, after the fetch and its identity lookups have both run.
-struct NearestFlags { bool rotor, loiter, mil; uint8_t form; int cat; char type[6]; };
+struct NearestFlags {
+  bool        rotor, loiter, mil;
+  const char* standDown;            // see standDownTitle(); nullptr for most
+  uint8_t     form;
+  int         cat;
+  char        type[6];
+};
 NearestFlags nearestFlags;
 
 void refreshNearestFlags() {
@@ -2753,6 +2855,7 @@ void refreshNearestFlags() {
   // is always looked up, so the type-code half is genuinely available here
   // even though it is not for most blips.
   nearestFlags.mil    = nearest.valid && isMilitary(nearest.icao24, acTypeFor(nearest.icao24));
+  nearestFlags.standDown = nearest.valid ? standDownTitle(nearest.callsign, nearestFlags.mil) : nullptr;
   // Latched formation size, 0 when alone. Read after detectFormations() has
   // run for this poll, so unlike the target tier it is not a poll behind.
   nearestFlags.form   = nearest.valid ? formationSizeFor(nearest.icao24) : 0;
@@ -2762,6 +2865,7 @@ const char* nearestType(){ return nearestFlags.type;   }   // "" if unresolved
 bool nearestIsRotor()    { return nearestFlags.rotor;  }
 bool nearestLoitering()  { return nearestFlags.loiter; }
 bool nearestIsMilitary() { return nearestFlags.mil;    }
+bool nearestStandDown()  { return nearestFlags.standDown != nullptr; }   // implies military
 uint8_t nearestFormation(){ return nearestFlags.form;   }   // >= 2 when in one
 
 // The inverted "x3" tag drawn beside a callsign on RADAR and INTEL: same
@@ -2860,15 +2964,20 @@ void screenNearest() {
   // A formation appends its size ("ROTOR FLT x3", "MIL FLT x3") and shortens
   // the rest to make room. Longest strings are "MIL ROTOR LOIT" and
   // "ROTOR LOIT x3" at 73 px, still clear of x=98.
+  //
+  // A stand-down flight outranks all of it and does not blink: it is an instruction,
+  // not an alarm.
   {
     bool    rotor  = nearestIsRotor();
     bool    loiter = nearestLoitering();
     bool    mil    = nearestIsMilitary();
+    bool    honors = nearestStandDown();
     uint8_t formN  = nearestFormation();
 
     char        buf[16];
     const char* msg = nullptr;
-    if (formN >= 2) {
+    if (honors) msg = "STAND DOWN";
+    else if (formN >= 2) {
       const char* what;
       if      (mil && loiter) what = "MIL LOIT";
       else if (mil && rotor)  what = "MIL ROTOR";
@@ -2887,7 +2996,7 @@ void screenNearest() {
 
     // Military and formation blink too: the rarer events should catch the
     // eye even when the contact is not holding station.
-    if (msg && (!(loiter || mil || formN >= 2) || ((millis() / 500) & 1))) {
+    if (msg && (honors || !(loiter || mil || formN >= 2) || ((millis() / 500) & 1))) {
       int w = strlen(msg) * 5 + 3;
       u8g2.drawBox(0, 56, w, 8);
       u8g2.setDrawColor(0);
@@ -2915,23 +3024,36 @@ void screenDetails() {
   drawFormationTag(128, 20);   // an 8-char callsign ends at x=48; the tag needs 18
 
   u8g2.setFont(u8g2_font_5x7_tr);
-  snprintf(line, sizeof(line), "LINE %s", rt ? rt->airline : airlineName(nearest.callsign));
-  u8g2.drawStr(0, 31, line);
-
-  if (rt && rt->haveRoute)
-    snprintf(line, sizeof(line), "RTE  %s > %s", rt->dep, rt->arr);
-  else
-    snprintf(line, sizeof(line), "RTE  unknown");
-  u8g2.drawStr(0, 41, line);
-
-  if (rt && rt->haveArrPos && nearest.velocityMs > 20) {
-    double dk  = haversineKm(nearest.lat, nearest.lon, rt->arrLat, rt->arrLon);
-    int    min = (int)(dk / (nearest.velocityMs * 3.6) * 60.0);
-    snprintf(line, sizeof(line), "ETA  %dh%02dm  %.0fkm", min / 60, min % 60, dk);
+  if (nearestStandDown()) {
+    // No airline and no published route to show, so those three rows carry the
+    // stand-down instead. The identity row below is still real data.
+    drawTargetIcon(98, 16);            // clear of the formation tag at x=110
+    u8g2.setFont(u8g2_font_5x7_tr);
+    u8g2.drawStr(0, 31, nearestFlags.standDown);
+    u8g2.drawBox(0, 34, 128, 9);
+    u8g2.setDrawColor(0);
+    u8g2.drawStr(39, 41, "STAND DOWN");
+    u8g2.setDrawColor(1);
+    u8g2.drawStr(31, 51, "RENDER HONORS");
   } else {
-    snprintf(line, sizeof(line), "ETA  --");
+    snprintf(line, sizeof(line), "LINE %s", rt ? rt->airline : airlineName(nearest.callsign));
+    u8g2.drawStr(0, 31, line);
+
+    if (rt && rt->haveRoute)
+      snprintf(line, sizeof(line), "RTE  %s > %s", rt->dep, rt->arr);
+    else
+      snprintf(line, sizeof(line), "RTE  unknown");
+    u8g2.drawStr(0, 41, line);
+
+    if (rt && rt->haveArrPos && nearest.velocityMs > 20) {
+      double dk  = haversineKm(nearest.lat, nearest.lon, rt->arrLat, rt->arrLon);
+      int    min = (int)(dk / (nearest.velocityMs * 3.6) * 60.0);
+      snprintf(line, sizeof(line), "ETA  %dh%02dm  %.0fkm", min / 60, min % 60, dk);
+    } else {
+      snprintf(line, sizeof(line), "ETA  --");
+    }
+    u8g2.drawStr(0, 51, line);
   }
-  u8g2.drawStr(0, 51, line);
 
   const char* reg = acRegFor(nearest.icao24);
   const char* typ = acTypeFor(nearest.icao24);
@@ -3184,6 +3306,20 @@ void screenWeapons() {
     u8g2.setFont(u8g2_font_6x12_tr);
     u8g2.drawStr(0, 30, "NO TARGET");
     u8g2.drawStr(0, 44, nearest.valid ? "track stale." : "in range.");
+    return;
+  }
+
+  // A stand-down flight is never assigned a system: return before one is selected,
+  // after the stale check so an old track still reads as stale.
+  if (nearestStandDown()) {
+    u8g2.setFont(u8g2_font_7x14B_tr);
+    u8g2.drawStr(0, 24, "STAND DOWN");
+    u8g2.setFont(u8g2_font_6x12_tr);
+    u8g2.drawStr(0, 38, nearest.callsign);
+    u8g2.setFont(u8g2_font_5x7_tr);
+    u8g2.drawStr(0, 50, "WEAPONS HOLD");
+    u8g2.drawStr(0, 60, "RENDER HONORS");
+    u8g2.drawXBMP(84, 11, 44, 52, SALUTE_BIG_XBM);
     return;
   }
 

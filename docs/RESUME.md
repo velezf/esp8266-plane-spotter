@@ -3,7 +3,7 @@
 Live status, open branches and backlog. Design reasoning lives in
 [`docs/adr/`](adr/); this file only says where things stand.
 
-Last updated: 2026-11-14
+Last updated: 2026-12-16
 
 ## Status
 
@@ -14,7 +14,10 @@ Last updated: 2026-11-14
 
 ## Open branches
 
-None. `feat/weapons-no-target` and `feat/formation-diagnostics` are CLOSED:
+None. `feat/sam-stand-down` (salute pages and bugle for SAM flights and AF1 /
+AF2, checked on the board with a forced contact) is CLOSED: merged to `main`.
+
+`feat/weapons-no-target` and `feat/formation-diagnostics` are CLOSED:
 merged to `main` and deleted locally.
 
 ## Backlog
