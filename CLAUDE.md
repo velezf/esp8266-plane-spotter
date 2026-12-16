@@ -496,7 +496,7 @@ to just "MILITARY" would discard the more specific fact. There is only room for
 one banner, so precedence picks it; loiter still wins the wording. Military
 blinks even without loiter, being the rarer event.
 
-### SAM flights stand down
+### SAM and presidential flights stand down
 
 A Special Air Mission or Air Force One / Two (`standDownTitle()`: military
 contact, callsign `SAM` plus a digit, or exactly `AF1` / `AF2`) gets a salute instead of the military treatment. The saluting figure
@@ -506,6 +506,15 @@ other banner; INTEL gives its airline, route and ETA rows to the message; and
 WEAPONS returns before selecting a system, after the stale-feed check. The
 44x52 figure there is a deliberate exception to that page's no-graphics rule:
 it replaces the table rather than competing with it.
+
+The HMX-1 presidential helicopters (VH-3D, VH-60N, VH-92A) get the same
+treatment, matched by address in `HMX1_HEX`, which is the authority for the
+ranges and how they were checked. Type code cannot do it: a VH-60N resolves to
+`H60` like every Army Black Hawk here. An address says which squadron, not who
+is aboard, so the title is `MARINE HMX-1`; `MARINE ONE` / `MARINE TWO` need a
+`MARINE1` / `MARINE2` callsign as well, a spelling that is a guess. Expect
+sightings to be rare: a 2023 spotter guide says these almost never show up on
+tracking apps.
 
 The callsign is never trusted alone, since it is free text set in the cockpit.
 The pages follow the *target*, but the bugle replaces the military trill for
@@ -799,6 +808,9 @@ these:
   the owner from a throwaway build that rewrote the first state vector as
   SAM142, then AF1, ahead of the shipped parse. No real SAM flight has been
   through it yet.
+- **HMX-1 stand-down**, 2026-12-16: confirmed working by the owner from the same
+  kind of throwaway build, faking a three-ship of VH-92A addresses. No real
+  HMX-1 contact has been seen in the feed.
 
 **Unverified: the formation feature** (September 2026 `feat/formations`).
 The clustering, latch, split/re-form and range-entry logic was host-tested
