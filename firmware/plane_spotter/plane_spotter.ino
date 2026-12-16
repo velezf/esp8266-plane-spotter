@@ -185,6 +185,9 @@ Aircraft nearest;
 // One note of a buzzer tune. Up here for the reason given just below.
 struct Note { uint16_t freq, onMs; };
 
+// An inclusive run of icao24 addresses. Here for the same reason.
+struct HexRange { uint32_t lo, hi; };
+
 // Types for the WEAPONS SYSTEM page. Declared up here because the Arduino
 // builder emits function prototypes above the sketch body, so anything used in
 // a signature must already be a complete type by then.
@@ -473,7 +476,6 @@ static const char MIL_TYPES[] PROGMEM =
 // paints civil aircraft as military. Other nations' blocks are published and
 // easy to add here, but none has been checked against real traffic from this
 // spot, so they stay out until there is a reason. Ranges are inclusive.
-struct HexRange { uint32_t lo, hi; };
 static const HexRange MIL_HEX[] PROGMEM = {
   { 0xADF7C8, 0xAFFFFF },   // United States military
 };
@@ -498,15 +500,20 @@ bool parseHex24(const char* hex, uint32_t& out) {
   return true;
 }
 
-bool isMilitaryHex(const char* hex) {
+// Is this address in any of `n` PROGMEM ranges?
+bool hexInRanges(const char* hex, const HexRange* ranges, uint8_t n) {
   uint32_t v;
   if (!parseHex24(hex, v)) return false;
-  for (uint8_t i = 0; i < sizeof(MIL_HEX) / sizeof(MIL_HEX[0]); i++) {
-    uint32_t lo = pgm_read_dword(&MIL_HEX[i].lo);
-    uint32_t hi = pgm_read_dword(&MIL_HEX[i].hi);
+  for (uint8_t i = 0; i < n; i++) {
+    uint32_t lo = pgm_read_dword(&ranges[i].lo);
+    uint32_t hi = pgm_read_dword(&ranges[i].hi);
     if (v >= lo && v <= hi) return true;
   }
   return false;
+}
+
+bool isMilitaryHex(const char* hex) {
+  return hexInRanges(hex, MIL_HEX, sizeof(MIL_HEX) / sizeof(MIL_HEX[0]));
 }
 
 // Exact token match against a space-delimited PROGMEM list. Walks the list a
@@ -537,20 +544,48 @@ bool isMilitary(const char* hex, const char* icaoType) {
   return isMilitaryHex(hex) || typeInList(MIL_TYPES, icaoType);
 }
 
+// The presidential helicopters of Marine Helicopter Squadron One. Matched by
+// address because nothing else separates them: a VH-60N resolves to the same
+// H60 type code as every Army Black Hawk around here. Checked 2026-12-16
+// against the tar1090-db airframe list: all 43 addresses are these types and
+// no other military H60 falls inside. AE5184 is listed for one VH-92A but
+// shared with an F/A-18F, so it is left out; that airframe's other address is
+// covered. The squadron's MV-22s are not in these blocks.
+static const HexRange HMX1_HEX[] PROGMEM = {
+  { 0xAE0862, 0xAE0875 },   // VH-3D, VH-60N
+  { 0xAE5E76, 0xAE5E79 },   // VH-92A
+  { 0xAE6184, 0xAE6196 },   // VH-92A
+};
+
+// Does the callsign equal `want`, ignoring case and trailing spaces? Works on
+// the raw OpenSky callsign, padded with spaces, as well as the trimmed one.
+bool callsignIs(const char* callsign, const char* want) {
+  size_t n = strlen(want);
+  return strncasecmp(callsign, want, n) == 0 &&
+         (callsign[n] == '\0' || callsign[n] == ' ');
+}
+
 // Flights that get the stand-down pages and the bugle instead of the military
-// treatment: Special Air Missions, the USAF flights that carry senior
-// officials ("SAM" plus a number), and Air Force One and Two ("AF1", "AF2").
-// Returns what to call the flight, or nullptr for everything else. The
-// callsign alone is not enough -- it is free text set in the cockpit -- so the
-// contact must also be military. Takes the raw OpenSky callsign, padded with
-// spaces, as well as the trimmed one.
-const char* standDownTitle(const char* callsign, bool military) {
+// treatment: the presidential helicopters, Special Air Missions (USAF flights
+// that carry senior officials, "SAM" plus a number), and Air Force One and
+// Two. Returns what to call the flight, or nullptr for everything else.
+//
+// The callsign alone is never enough -- it is free text set in the cockpit --
+// so the contact must also be military, and the helicopters are known by
+// address. An HMX-1 address does not mean the President is aboard, so the
+// title names the squadron unless the callsign says more. "MARINE1" is a guess
+// at how that would be sent; it has not been seen.
+const char* standDownTitle(const char* hex, const char* callsign, bool military) {
   if (!military || callsign == nullptr) return nullptr;
+  if (hexInRanges(hex, HMX1_HEX, sizeof(HMX1_HEX) / sizeof(HMX1_HEX[0]))) {
+    if (callsignIs(callsign, "MARINE1")) return "MARINE ONE";
+    if (callsignIs(callsign, "MARINE2")) return "MARINE TWO";
+    return "MARINE HMX-1";
+  }
   if (strncasecmp(callsign, "SAM", 3) == 0 && isdigit((unsigned char)callsign[3]))
     return "SPECIAL AIR MISSION";
-  if (strncasecmp(callsign, "AF", 2) == 0 && (callsign[2] == '1' || callsign[2] == '2') &&
-      (callsign[3] == '\0' || callsign[3] == ' '))        // AF10 is somebody else
-    return callsign[2] == '1' ? "AIR FORCE ONE" : "AIR FORCE TWO";
+  if (callsignIs(callsign, "AF1")) return "AIR FORCE ONE";
+  if (callsignIs(callsign, "AF2")) return "AIR FORCE TWO";
   return nullptr;
 }
 
@@ -1408,7 +1443,7 @@ bool fetchAircraft() {
                       hexId, (const char*)(s[1] | ""), d, known[0] ? known : "?");
       // Range is gated inside trackMilitary(); quiet hours inside buzzerChirp().
       if (alert) {
-        if (standDownTitle(s[1] | "", mil)) buzzerBugle();
+        if (standDownTitle(hexId, s[1] | "", mil)) buzzerBugle();
         else                                buzzerMilitary();
       }
     }
@@ -2855,7 +2890,8 @@ void refreshNearestFlags() {
   // is always looked up, so the type-code half is genuinely available here
   // even though it is not for most blips.
   nearestFlags.mil    = nearest.valid && isMilitary(nearest.icao24, acTypeFor(nearest.icao24));
-  nearestFlags.standDown = nearest.valid ? standDownTitle(nearest.callsign, nearestFlags.mil) : nullptr;
+  nearestFlags.standDown = nearest.valid ? standDownTitle(nearest.icao24, nearest.callsign, nearestFlags.mil)
+                                         : nullptr;
   // Latched formation size, 0 when alone. Read after detectFormations() has
   // run for this poll, so unlike the target tier it is not a poll behind.
   nearestFlags.form   = nearest.valid ? formationSizeFor(nearest.icao24) : 0;
@@ -3315,7 +3351,10 @@ void screenWeapons() {
     u8g2.setFont(u8g2_font_7x14B_tr);
     u8g2.drawStr(0, 24, "STAND DOWN");
     u8g2.setFont(u8g2_font_6x12_tr);
-    u8g2.drawStr(0, 38, nearest.callsign);
+    // The helicopters may send no callsign; their title fits here, the longer
+    // SAM one would not, and a SAM flight always has a callsign.
+    u8g2.drawStr(0, 38, strcmp(nearest.callsign, "(no id)") == 0 ? nearestFlags.standDown
+                                                                 : nearest.callsign);
     u8g2.setFont(u8g2_font_5x7_tr);
     u8g2.drawStr(0, 50, "WEAPONS HOLD");
     u8g2.drawStr(0, 60, "RENDER HONORS");

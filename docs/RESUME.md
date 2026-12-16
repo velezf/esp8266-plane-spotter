@@ -14,7 +14,11 @@ Last updated: 2026-12-16
 
 ## Open branches
 
-None. `feat/sam-stand-down` (salute pages and bugle for SAM flights and AF1 /
+None. `feat/hmx1-stand-down` (the same salute and bugle for the presidential
+helicopters, matched by address, checked on the board with a forced three-ship)
+is CLOSED: merged to `main`.
+
+`feat/sam-stand-down` (salute pages and bugle for SAM flights and AF1 /
 AF2, checked on the board with a forced contact) is CLOSED: merged to `main`.
 
 `feat/weapons-no-target` and `feat/formation-diagnostics` are CLOSED:
