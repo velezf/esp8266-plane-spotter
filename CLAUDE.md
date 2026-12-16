@@ -295,13 +295,14 @@ discriminating on track swing rather than displacement.
 
 ### Buzzer
 
-A passive buzzer on `PIN_BUZZER` (D6/GPIO12). **Five** voices, for rotorcraft,
+A passive buzzer on `PIN_BUZZER` (D6/GPIO12). **Six** voices, for rotorcraft,
 military and formation contacts:
 
 | Voice | Pattern | Fires on |
 |---|---|---|
 | `buzzerSweepBlip` | 1 × 4000 Hz, 25 ms | sweep crossing a rotorcraft or formation member |
 | `buzzerMilitary`  | 4 × 4500 Hz, 40 ms | military contact arriving |
+| `buzzerBugle`     | 7-note fanfare, 2800–4200 Hz, ~2 s | stand-down flight arriving (priority 2) |
 | `buzzerFormation` | 6 × 3500 Hz, 50 ms | formation latch (priority 2) |
 | `buzzerAcquire`   | 2 × 3000 Hz, 60 ms | rotorcraft acquisition |
 | `buzzerLoiter`    | 3 × 2200 Hz, 120 ms | loiter latch |
@@ -310,7 +311,10 @@ They are separated on both axes a single piezo can express — pitch and rhythm.
 Read down the table: pitch falls as pulses get longer. Military sits at the top
 deliberately, fastest and highest, a trill rather than a beat, so it does not
 read as "more of the rotorcraft alert". Formation is the longest run by far and
-the only voice at priority 2, so it cuts anything else. All five are gated on `BUZZER_RANGE_KM`
+at priority 2, so it cuts everything but the bugle. The bugle shares that
+priority and is the only melody: `buzzerTune()` feeds notes from a PROGMEM
+table through the same chirp engine, and they are harmonics 3–6 of 700 Hz,
+because a bugle only has one harmonic series. All six are gated on `BUZZER_RANGE_KM`
 and suppressed during quiet hours — which fall *open* (audible) until NTP syncs,
 so a clock that never sets cannot silence it.
 
@@ -326,7 +330,7 @@ could not sound for any contact that did not pop into existence already close
 chime. The loiter flag resets on re-anchor so a second orbit alerts again.
 
 **Priority, not first-come.** `buzzerChirp()` takes a priority: the sweep
-tick is 0, the three arrival alerts are 1, formation is 2. A higher priority cuts a lower one that is
+tick is 0, the three arrival alerts are 1, formation and the bugle are 2. A higher priority cuts a lower one that is
 sounding; equal priority is first-come, so alerts never cut each other short
 and a tick still cannot stomp the tail of a loiter alert. This replaced a plain
 "in flight wins" rule under which a military trill arriving during a 25 ms
@@ -491,6 +495,22 @@ quite likely to *be* a rotorcraft (PAT UH-60s and similar), and collapsing that
 to just "MILITARY" would discard the more specific fact. There is only room for
 one banner, so precedence picks it; loiter still wins the wording. Military
 blinks even without loiter, being the rarer event.
+
+### SAM flights stand down
+
+A Special Air Mission or Air Force One / Two (`standDownTitle()`: military
+contact, callsign `SAM` plus a digit, or exactly `AF1` / `AF2`) gets a salute instead of the military treatment. The saluting figure
+replaces the skull wherever `drawTargetIcon()` is used, RADAR included; the
+TARGET banner reads `STAND DOWN`, solid rather than blinking, ahead of every
+other banner; INTEL gives its airline, route and ETA rows to the message; and
+WEAPONS returns before selecting a system, after the stale-feed check. The
+44x52 figure there is a deliberate exception to that page's no-graphics rule:
+it replaces the table rather than competing with it.
+
+The callsign is never trusted alone, since it is free text set in the cockpit.
+The pages follow the *target*, but the bugle replaces the military trill for
+any such contact arriving in buzzer range. Target priority and formation
+detection treat these flights like any other military contact.
 
 ### Repeated state vectors
 
@@ -775,6 +795,10 @@ these:
   the trill on the first poll inside it, watched live on 2026-09-15. That
   also exercised chirp priority, `buzzerPause()`, the flat-coordinate radar,
   the route cache and weather over HTTP/1.0 in ordinary running.
+- **SAM stand-down and the bugle**, 2026-12-16: pages seen and bugle heard by
+  the owner from a throwaway build that rewrote the first state vector as
+  SAM142, then AF1, ahead of the shipped parse. No real SAM flight has been
+  through it yet.
 
 **Unverified: the formation feature** (September 2026 `feat/formations`).
 The clustering, latch, split/re-form and range-entry logic was host-tested
