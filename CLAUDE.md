@@ -806,8 +806,9 @@ these:
   the route cache and weather over HTTP/1.0 in ordinary running.
 - **SAM stand-down and the bugle**, 2026-12-16: pages seen and bugle heard by
   the owner from a throwaway build that rewrote the first state vector as
-  SAM142, then AF1, ahead of the shipped parse. No real SAM flight has been
-  through it yet.
+  SAM142, then AF1, ahead of the shipped parse. A real flight followed the same
+  day: SAM146, a G550, at 14:15 local. INTEL and WEAPONS were photographed and
+  the owner heard the bugle. No real AF1 / AF2 has been through it yet.
 - **HMX-1 stand-down**, 2026-12-16: confirmed working by the owner from the same
   kind of throwaway build, faking a three-ship of VH-92A addresses. No real
   HMX-1 contact has been seen in the feed.
